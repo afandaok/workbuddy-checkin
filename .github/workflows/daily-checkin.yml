@@ -1,10 +1,14 @@
 name: WorkBuddy 每日签到
-
 on:
   schedule:
     # 每天北京时间 08:00 (UTC 00:00)
     - cron: '7 17-23,0-2 * * *'
   workflow_dispatch: # 支持手动触发
+
+# 串行：避免两次运行同时用同一个 refreshToken 刷新，导致其中一次被轮换后失效
+concurrency:
+  group: workbuddy-checkin
+  cancel-in-progress: false
 
 jobs:
   checkin:
@@ -12,33 +16,41 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
+      - name: 恢复凭证缓存
+        uses: actions/cache/restore@v4
+        with:
+          path: auths
+          key: workbuddy-auth-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: workbuddy-auth-v1-
       - name: 写入凭证
         env:
           WORKBUDDY_AUTH: ${{ secrets.WORKBUDDY_AUTH }}
         run: |
           mkdir -p auths
-          if [ -n "$WORKBUDDY_AUTH" ]; then
+          if ls auths/workbuddy-*.json >/dev/null 2>&1; then
+            # 清掉上次运行写入的 disabled 标记，否则一次失败会被缓存下来永久跳过
+            sed -i 's/"disabled": *true/"disabled": false/' auths/workbuddy-*.json
+            echo "凭证已从缓存恢复"
+          elif [ -n "$WORKBUDDY_AUTH" ]; then
             echo "$WORKBUDDY_AUTH" > auths/workbuddy-auth.json
             echo "凭证已写入"
           else
             echo "未设置 WORKBUDDY_AUTH secret，跳过"
             exit 1
           fi
-
       - name: 执行签到 + Bark 通知
         env:
           BARK_URL: ${{ secrets.BARK_URL }}
         run: python3 workbuddy_checkin.py signin
-
       - name: 查询积分
         run: python3 workbuddy_checkin.py credit
-
-      - name: 清理凭证
+      - name: 保存刷新后的凭证
         if: always()
-        run: rm -rf auths/
+        uses: actions/cache/save@v4
+        with:
+          path: auths
+          key: workbuddy-auth-v1-${{ github.run_id }}-${{ github.run_attempt }}
